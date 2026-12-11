@@ -643,3 +643,32 @@ private final class PaddedLabel: UILabel {
                       height: size.height + contentInsets.top + contentInsets.bottom)
     }
 }
+
+@available(iOS 17.0, *)
+#Preview {
+    DemoViewController()
+}
+
+class DemoViewController: UIViewController {
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+
+        let svaView = SVGAView()
+
+        //  https://svga.jiangxinniang.cn
+        var dynamicContent = SVGADynamicContent()
+        dynamicContent.setImage(UIImage(named: "pet_16")!, forKey: "AvatarA")
+        dynamicContent.setAttributedText(NSAttributedString("https://svga.jiangxinniang.cn"), forKey: "Text")
+
+        svaView.play(.named("upgrade", bundle: nil), dynamicContent: dynamicContent)
+
+        let stackView = UIStackView(arrangedSubviews: [svaView])
+        stackView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stackView)
+        NSLayoutConstraint.activate([
+            stackView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            stackView.centerXAnchor.constraint(equalTo: view.centerXAnchor)
+        ])
+    }
+}
