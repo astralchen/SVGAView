@@ -244,6 +244,20 @@ playerView.clearDynamicContent()
 
 Image keys may be passed either as the original SVGA `imageKey` or without the file extension.
 
+Use an HTTP(S) URL for a replacement image:
+
+```swift
+playerView.play(named: "gift") { content in
+    content.setImage(remoteURL: avatarURL, forKey: "avatar")
+}
+
+// Or update a sprite in an already loaded animation.
+playerView.setImage(remoteURL: avatarURL, forKey: "avatar")
+```
+
+Remote images are downloaded asynchronously. The animation can play while the image loads,
+and the current image stays visible if the download fails.
+
 ### Event Callbacks
 
 ```swift

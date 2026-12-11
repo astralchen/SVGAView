@@ -309,7 +309,7 @@ final class SVGAPlaybackEngine {
     ///   - image: 要显示的图片。
     ///   - key: SVGA 文件中的 sprite `imageKey`。
     func setImage(_ image: UIImage, forKey key: String) {
-        let key = normalizedDynamicKey(key)
+        let key = Self.normalizedDynamicKey(key)
         imageOverrides[key] = image
         for layer in contentLayers(matching: key) {
             layer.setBitmapImage(image)
@@ -320,10 +320,10 @@ final class SVGAPlaybackEngine {
     ///
     /// - Parameter key: SVGA 文件中的 sprite `imageKey`。
     func removeImage(forKey key: String) {
-        let key = normalizedDynamicKey(key)
+        let key = Self.normalizedDynamicKey(key)
         imageOverrides.removeValue(forKey: key)
         for layer in contentLayers(matching: key) {
-            let originalKey = normalizedDynamicKey(layer.imageKey)
+            let originalKey = Self.normalizedDynamicKey(layer.imageKey)
             layer.setBitmapImage(videoEntity?.images[originalKey])
         }
     }
@@ -345,7 +345,7 @@ final class SVGAPlaybackEngine {
     /// - Parameter key: SVGA 文件中的 sprite `imageKey`。
     func removeAttributedText(forKey key: String) {
         textOverrides.removeValue(forKey: key)
-        textOverrides.removeValue(forKey: normalizedDynamicKey(key))
+        textOverrides.removeValue(forKey: Self.normalizedDynamicKey(key))
         for layer in contentLayers(matching: key) {
             layer.removeTextLayer()
         }
@@ -357,7 +357,7 @@ final class SVGAPlaybackEngine {
     ///   - block: 自定义绘制回调。传入 `nil` 时移除回调。
     ///   - key: SVGA 文件中的 sprite `imageKey`。
     func setDrawingBlock(_ block: SVGADynamicDrawingHandler?, forKey key: String) {
-        let key = normalizedDynamicKey(key)
+        let key = Self.normalizedDynamicKey(key)
         drawingHandlers[key] = block
         for layer in contentLayers(matching: key) {
             layer.dynamicDrawingBlock = block
@@ -368,7 +368,7 @@ final class SVGAPlaybackEngine {
     ///
     /// - Parameter key: SVGA 文件中的 sprite `imageKey`。
     func removeDrawingBlock(forKey key: String) {
-        let key = normalizedDynamicKey(key)
+        let key = Self.normalizedDynamicKey(key)
         drawingHandlers.removeValue(forKey: key)
         for layer in contentLayers(matching: key) {
             layer.dynamicDrawingBlock = nil
@@ -381,7 +381,7 @@ final class SVGAPlaybackEngine {
     ///   - hidden: `true` 表示隐藏该 sprite，`false` 表示显示。
     ///   - key: SVGA 文件中的 sprite `imageKey`。
     func setHidden(_ hidden: Bool, forKey key: String) {
-        let key = normalizedDynamicKey(key)
+        let key = Self.normalizedDynamicKey(key)
         hiddenOverrides[key] = hidden
         for layer in contentLayers(matching: key) {
             layer.dynamicHidden = hidden
@@ -392,7 +392,7 @@ final class SVGAPlaybackEngine {
     ///
     /// - Parameter key: SVGA 文件中的 sprite `imageKey`。
     func removeHidden(forKey key: String) {
-        let key = normalizedDynamicKey(key)
+        let key = Self.normalizedDynamicKey(key)
         hiddenOverrides.removeValue(forKey: key)
         for layer in contentLayers(matching: key) {
             layer.dynamicHidden = false
@@ -408,7 +408,7 @@ final class SVGAPlaybackEngine {
         drawingHandlers = [:]
         hiddenOverrides = [:]
         for layer in contentLayers {
-            let originalKey = normalizedDynamicKey(layer.imageKey)
+            let originalKey = Self.normalizedDynamicKey(layer.imageKey)
             layer.setBitmapImage(videoEntity?.images[originalKey])
             layer.removeTextLayer()
             layer.dynamicDrawingBlock = nil
@@ -430,7 +430,7 @@ final class SVGAPlaybackEngine {
         var layers: [SVGAContentLayer] = []
         var hostLayers: [String: CALayer] = [:]
         for (idx, sprite) in item.sprites.enumerated() {
-            let bitmapKey = normalizedDynamicKey(sprite.imageKey)
+            let bitmapKey = Self.normalizedDynamicKey(sprite.imageKey)
             let bitmap = imageOverrides[bitmapKey] ?? item.images[bitmapKey]
             let contentLayer = sprite.requestLayer(bitmap: bitmap)
             layers.append(contentLayer)
@@ -463,19 +463,19 @@ final class SVGAPlaybackEngine {
         return (dl, layers)
     }
 
-    private func normalizedDynamicKey(_ key: String) -> String {
+    nonisolated static func normalizedDynamicKey(_ key: String) -> String {
         (key as NSString).deletingPathExtension
     }
 
     private func contentLayers(matching key: String) -> [SVGAContentLayer] {
-        let normalizedKey = normalizedDynamicKey(key)
+        let normalizedKey = Self.normalizedDynamicKey(key)
         return contentLayers.filter { layer in
-            layer.imageKey == key || normalizedDynamicKey(layer.imageKey) == normalizedKey
+            layer.imageKey == key || Self.normalizedDynamicKey(layer.imageKey) == normalizedKey
         }
     }
 
     private func dynamicValue<T>(in values: [String: T], for spriteKey: String) -> T? {
-        values[spriteKey] ?? values[normalizedDynamicKey(spriteKey)]
+        values[spriteKey] ?? values[Self.normalizedDynamicKey(spriteKey)]
     }
 
     // MARK: - Private playback helpers

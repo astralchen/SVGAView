@@ -549,6 +549,95 @@ func runtimeDynamicContentMethodsUpdateLoadedLayers() async throws {
     #expect(!contentLayer.dynamicHidden)
 }
 
+private final class DynamicImageURLProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static let imageData = Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAD0lEQVR4nGNgaPgPQigUAFhcCPsTVWyaAAAAAElFTkSuQmCC"
+    )!
+    nonisolated(unsafe) private static var pending = Set<URL>()
+
+    static func isPending(_ url: URL) -> Bool {
+        lock.withLock { pending.contains(url) }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "svga-dynamic-image.test"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        if url.path == "/pending" {
+            _ = Self.lock.withLock { Self.pending.insert(url) }
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.imageData)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {
+        guard let url = request.url else { return }
+        _ = Self.lock.withLock { Self.pending.remove(url) }
+    }
+}
+
+@MainActor
+@Test
+func remoteDynamicImageUpdatesLoadedSpriteAndCancelsSupersededRequest() async throws {
+    let entity = try await SVGAParser.shared.parse(named: "banner", in: .module)
+    let sprite = try #require(entity.sprites.first {
+        !$0.imageKey.hasSuffix(".matte")
+            && entity.images[($0.imageKey as NSString).deletingPathExtension] != nil
+    })
+    let key = (sprite.imageKey as NSString).deletingPathExtension
+    let originalImage = try #require(entity.images[key]?.cgImage)
+
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [DynamicImageURLProtocol.self]
+    let player = SVGAView()
+    player.dynamicImageSession = URLSession(configuration: configuration)
+    defer { player.dynamicImageSession.invalidateAndCancel() }
+
+    let imageURL = try #require(URL(string: "https://svga-dynamic-image.test/image.png"))
+    let pendingURL = try #require(URL(string: "https://svga-dynamic-image.test/pending"))
+    var showsOriginalWhenReady = false
+    player.onEvent = { [weak player] event in
+        guard case .ready = event else { return }
+        let layer = findContentLayer(in: player?.layer, imageKey: sprite.imageKey)
+        showsOriginalWhenReady = layerContentsIdentical(layer?.bitmapLayer?.contents, to: originalImage)
+    }
+    try await player.load(.named("banner", bundle: .module)) { content in
+        content.setImage(remoteURL: imageURL, forKey: sprite.imageKey)
+    }
+    #expect(showsOriginalWhenReady)
+
+    let layer = try #require(findContentLayer(in: player.layer, imageKey: sprite.imageKey))
+    for _ in 0..<200 where layerContentsIdentical(layer.bitmapLayer?.contents, to: originalImage) {
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    let downloadedContents = try #require(layer.bitmapLayer?.contents)
+    #expect(!layerContentsIdentical(downloadedContents, to: originalImage))
+
+    player.setImage(remoteURL: pendingURL, forKey: "\(key).png")
+    for _ in 0..<200 where !DynamicImageURLProtocol.isPending(pendingURL) {
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    try #require(DynamicImageURLProtocol.isPending(pendingURL))
+    let replacement = makeSolidTestImage()
+    player.setImage(replacement, forKey: key)
+    for _ in 0..<200 where DynamicImageURLProtocol.isPending(pendingURL) {
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    #expect(!DynamicImageURLProtocol.isPending(pendingURL))
+    let replacementImage = try #require(replacement.cgImage)
+    #expect(layerContentsIdentical(layer.bitmapLayer?.contents, to: replacementImage))
+}
+
 @MainActor
 @Test
 func playRejectsFileURLThroughRemoteURLAPI() async throws {

@@ -24,23 +24,18 @@ public typealias SVGAViewPreloadProgressHandler = @Sendable (_ progress: Double)
 /// ```
 public struct SVGADynamicContent {
 
+    enum ImageSource {
+        case image(UIImage)
+        case remoteURL(URL)
+    }
+
     struct Item {
-        var image: UIImage?
         var text: NSAttributedString?
         var drawingBlock: SVGADynamicDrawingHandler?
         var hidden: Bool?
-
-        init(image: UIImage? = nil,
-             text: NSAttributedString? = nil,
-             drawingBlock: SVGADynamicDrawingHandler? = nil,
-             hidden: Bool? = nil) {
-            self.image = image
-            self.text = text
-            self.drawingBlock = drawingBlock
-            self.hidden = hidden
-        }
     }
 
+    var images: [String: (key: String, source: ImageSource)] = [:]
     var items: [String: Item] = [:]
 
     /// 创建空的动态内容配置。
@@ -52,7 +47,18 @@ public struct SVGADynamicContent {
     ///   - image: 要显示的图片。
     ///   - key: SVGA 文件中的 sprite `imageKey`。
     public mutating func setImage(_ image: UIImage, forKey key: String) {
-        items[key, default: Item()].image = image
+        images[SVGAPlaybackEngine.normalizedDynamicKey(key)] = (key, .image(image))
+    }
+
+    /// 为指定 sprite 设置 HTTP(S) 替换图片。
+    ///
+    /// 动画就绪后异步下载图片，下载成功后更新 sprite。下载失败时保留动画原图。
+    ///
+    /// - Parameters:
+    ///   - url: 替换图片的 HTTP(S) URL。
+    ///   - key: SVGA 文件中的 sprite `imageKey`。
+    public mutating func setImage(remoteURL url: URL, forKey key: String) {
+        images[SVGAPlaybackEngine.normalizedDynamicKey(key)] = (key, .remoteURL(url))
     }
 
     /// 设置指定 sprite 上叠加显示的富文本。
@@ -281,6 +287,8 @@ open class SVGAView: UIView {
 
     private let engine = SVGAPlaybackEngine()
     private var loadTask: Task<Void, Error>?
+    private var dynamicImageTasks: [String: Task<Void, Never>] = [:]
+    var dynamicImageSession: URLSession = .shared
     /// 当前加载身份；异步恢复及同步用户回调返回后重新核对，阻止旧请求更新视图。
     private var loadSequence: Int = 0
     private var resourcePathLoadTask: Task<Void, Never>?
@@ -511,6 +519,10 @@ open class SVGAView: UIView {
     }
 
     // MARK: - 视图生命周期
+
+    isolated deinit {
+        cancelDynamicImageLoads()
+    }
 
     open override func willMove(toSuperview newSuperview: UIView?) {
         super.willMove(toSuperview: newSuperview)
@@ -1112,7 +1124,8 @@ open class SVGAView: UIView {
     /// 请求取消当前加载，并使其后续结果失效。
     ///
     /// 本方法立即返回，不等待底层工作清理。加载中的状态会恢复为 `.idle`，
-    /// 已经开始的播放不因此停止。共享资源的其他订阅者不受影响。
+    /// 同时取消未完成的替换图片下载。已经开始的播放不因此停止。
+    /// 共享资源的其他订阅者不受影响。
     public func cancelLoading() {
         cancelLoading(resetState: true)
     }
@@ -1123,6 +1136,7 @@ open class SVGAView: UIView {
         let sequence = loadSequence
         let task = loadTask
         loadTask = nil
+        cancelDynamicImageLoads()
         // 先撤销句柄，取消处理器重入时不能覆盖随后登记的新任务。
         task?.cancel()
         if loadSequence == sequence, resetState, state.isLoading {
@@ -1198,6 +1212,9 @@ open class SVGAView: UIView {
                     self.start()
                 }
             } catch {
+                if self.loadSequence == sequence, error is CancellationError {
+                    self.cancelDynamicImageLoads()
+                }
                 if self.loadSequence == sequence, reportsCancellation || !(error is CancellationError) {
                     let mapped = Self.viewError(from: error)
                     // 状态通知可同步重入；只有回调返回后仍有效的请求才能继续发送失败事件。
@@ -1229,7 +1246,7 @@ open class SVGAView: UIView {
         let progressHandler = makeProgressHandler(sequence: sequence)
         let entity = try await Self.fetchEntity(for: source, progressHandler: progressHandler)
         try checkLoad(sequence)
-        engine.clearDynamicContent()
+        clearDynamicContent()
         if let content = dynamicContent { applyDynamicContent(content) }
         try checkLoad(sequence)
         if sizesFrameToContentAfterLoad { applyInitialResourceFrameSize(entity.videoSize) }
@@ -1323,10 +1340,15 @@ open class SVGAView: UIView {
     }
 
     private func applyDynamicContent(_ content: SVGADynamicContent) {
-        for (key, item) in content.items {
-            if let image = item.image {
+        for (key, source) in content.images.values {
+            switch source {
+            case .image(let image):
                 engine.setImage(image, forKey: key)
+            case .remoteURL(let url):
+                setImage(remoteURL: url, forKey: key)
             }
+        }
+        for (key, item) in content.items {
             if let text = item.text {
                 engine.setAttributedText(text, forKey: key)
             }
@@ -1349,13 +1371,44 @@ open class SVGAView: UIView {
     ///   - image: 要显示的图片。
     ///   - key: SVGA 文件中的 sprite `imageKey`。
     public func setImage(_ image: UIImage, forKey key: String) {
+        dynamicImageTasks.removeValue(forKey: SVGAPlaybackEngine.normalizedDynamicKey(key))?.cancel()
         engine.setImage(image, forKey: key)
+    }
+
+    /// 异步下载 HTTP(S) 图片，并在下载成功后替换指定 sprite 的图片。
+    ///
+    /// 可以在动画加载完成后或播放过程中调用。下载期间以及下载失败时保留当前图片。
+    ///
+    /// - Parameters:
+    ///   - url: 替换图片的 HTTP(S) URL。
+    ///   - key: SVGA 文件中的 sprite `imageKey`。
+    public func setImage(remoteURL url: URL, forKey key: String) {
+        let normalizedKey = SVGAPlaybackEngine.normalizedDynamicKey(key)
+        dynamicImageTasks.removeValue(forKey: normalizedKey)?.cancel()
+        guard (try? Self.validateRemoteURL(url)) != nil else { return }
+
+        dynamicImageTasks[normalizedKey] = Task { [weak self, session = dynamicImageSession] in
+            // 已取消的任务可能已被同一 key 的新任务替换。
+            defer {
+                if !Task.isCancelled {
+                    self?.dynamicImageTasks.removeValue(forKey: normalizedKey)
+                }
+            }
+            guard !Task.isCancelled,
+                  let (data, response) = try? await session.data(from: url),
+                  let response = response as? HTTPURLResponse,
+                  (200..<300).contains(response.statusCode),
+                  !Task.isCancelled,
+                  let image = UIImage(data: data) else { return }
+            self?.engine.setImage(image, forKey: key)
+        }
     }
 
     /// 移除指定 sprite 的动态图片，并恢复 SVGA 文件中的原始图片。
     ///
     /// - Parameter key: SVGA 文件中的 sprite `imageKey`。
     public func removeImage(forKey key: String) {
+        dynamicImageTasks.removeValue(forKey: SVGAPlaybackEngine.normalizedDynamicKey(key))?.cancel()
         engine.removeImage(forKey: key)
     }
 
@@ -1414,7 +1467,16 @@ open class SVGAView: UIView {
 
     /// 清除所有动态内容（图片、文本、绘制回调、隐藏状态）。
     public func clearDynamicContent() {
+        cancelDynamicImageLoads()
         engine.clearDynamicContent()
+    }
+
+    private func cancelDynamicImageLoads() {
+        let tasks = dynamicImageTasks.values
+        dynamicImageTasks.removeAll()
+        for task in tasks {
+            task.cancel()
+        }
     }
 
     // MARK: - 播放控制
